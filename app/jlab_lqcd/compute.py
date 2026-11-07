@@ -9,7 +9,7 @@ from ..types.user import User
 from ..request_context import get_iri_facility_project
 from ..apilogger import get_stream_logger
 from ..config import LOG_LEVEL
-from . import slurm
+from . import backend as slurm   # slurm.py, or local_exec.py when IRI_COMPUTE_BACKEND=local
 
 logger = get_stream_logger(__name__, LOG_LEVEL)
 

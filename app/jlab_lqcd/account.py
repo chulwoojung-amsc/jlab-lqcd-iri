@@ -4,7 +4,7 @@ from datetime import datetime
 from ..routers.account import models as account_models
 from ..types.user import User
 from ..utils import demo_uuid as jlab_unique_id
-from . import slurm
+from . import backend as slurm   # slurm.py, or local_exec.py when IRI_COMPUTE_BACKEND=local
 from .models import SlurmProject
 
 

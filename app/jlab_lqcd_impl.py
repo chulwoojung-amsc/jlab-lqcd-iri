@@ -40,7 +40,8 @@ from .types.scalars import AllocationUnit
 from .apilogger import get_stream_logger
 from .config import LOG_LEVEL
 from .utils import demo_uuid, PathSandbox
-from .jlab_lqcd import account, compute, slurm, lqcdweb, filesystem
+from .jlab_lqcd import account, compute, lqcdweb, filesystem
+from .jlab_lqcd import backend as slurm   # slurm.py, or local_exec.py when IRI_COMPUTE_BACKEND=local
 
 logger = get_stream_logger(__name__, LOG_LEVEL)
 
