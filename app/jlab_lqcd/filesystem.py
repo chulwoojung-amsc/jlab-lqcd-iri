@@ -6,6 +6,7 @@ import grp
 import os
 import pathlib
 import pwd
+import shutil
 import stat as py_stat
 import subprocess
 from typing import Any, Mapping
@@ -31,6 +32,134 @@ GLOBUS_ENDPOINTS = {
     "NERSC-HOME": "9d6d994a-6d04-11e5-ba46-22000b92c6ec",
     "local": None,
 }
+
+# --- Local filesystem backend (IRI_COMPUTE_BACKEND=local) -------------------
+# Companion to local_exec: operate directly on the manager host's filesystem,
+# bypassing Globus and the storage-resource/_validate_resource_path checks, so
+# filesystem ops work locally over the IRI API (no Globus token, any path). The
+# resource argument is ignored in this mode. Only ls/mkdir/upload/download/stat/
+# rm need a local path here; head/tail/view/checksum already run locally.
+_LOCAL_FS = os.environ.get("IRI_COMPUTE_BACKEND", "").strip().lower() == "local"
+
+
+def _local_file(path: str) -> filesystem_models.File:
+    """Build a File model from a raw local path (no sandbox restriction)."""
+    st = os.lstat(path)
+    if py_stat.S_ISDIR(st.st_mode):
+        ftype = "directory"
+    elif py_stat.S_ISLNK(st.st_mode):
+        ftype = "symlink"
+    elif py_stat.S_ISREG(st.st_mode):
+        ftype = "file"
+    else:
+        ftype = "other"
+    try:
+        owner = pwd.getpwuid(st.st_uid).pw_name
+    except KeyError:
+        owner = str(st.st_uid)
+    try:
+        group = grp.getgrgid(st.st_gid).gr_name
+    except KeyError:
+        group = str(st.st_gid)
+    data = dict(
+        name=os.path.basename(path.rstrip("/")) or path,
+        type=ftype,
+        user=owner,
+        group=group,
+        permissions=py_stat.filemode(st.st_mode),
+        last_modified=datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        size=str(st.st_size),
+    )
+    if py_stat.S_ISLNK(st.st_mode):
+        data["link_target"] = os.readlink(path)
+    return filesystem_models.File(**data)
+
+
+def _local_ls(path: str, show_hidden: bool, recursive: bool) -> list[filesystem_models.File]:
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail=f"Directory or file not found: {path}")
+    if not os.path.isdir(path):
+        return [_local_file(path)]
+    out: list[filesystem_models.File] = []
+    for root, dirs, files in os.walk(path):
+        for name in sorted(dirs) + sorted(files):
+            if not show_hidden and name.startswith("."):
+                continue
+            out.append(_local_file(os.path.join(root, name)))
+        if not recursive:
+            break
+    return out
+
+
+def _local_mkdir(request_model: "filesystem_models.PostMakeDirRequest") -> filesystem_models.PostMkdirResponse:
+    path = request_model.path
+    if not path:
+        raise HTTPException(status_code=400, detail="Path is required")
+    try:
+        if request_model.parent:
+            os.makedirs(path, exist_ok=True)
+        else:
+            os.mkdir(path)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=f"Directory already exists: {path}") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"mkdir failed: {exc}") from exc
+    return filesystem_models.PostMkdirResponse(output=_local_file(path))
+
+
+def _local_upload(path: str, content: str) -> filesystem_models.PutFileUploadResponse:
+    """Local upload. The IRI upload route passes `content` = source_path (a local
+    file to place at `path`), so if it names an existing file we copy it;
+    otherwise we treat `content` as the file's text and write it."""
+    if not path:
+        raise HTTPException(status_code=400, detail="Path is required")
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    try:
+        if content and "\n" not in content and os.path.isfile(content):
+            shutil.copy2(content, path)
+            return filesystem_models.PutFileUploadResponse(output=f"Copied {content} -> {path}")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content or "")
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"upload failed: {exc}") from exc
+    return filesystem_models.PutFileUploadResponse(output=f"Wrote {len(content or '')} bytes to {path}")
+
+
+def _local_stat(path: str, dereference: bool) -> filesystem_models.GetFileStatResponse:
+    try:
+        st = os.stat(path) if dereference else os.lstat(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"File not found: {path}") from exc
+    return filesystem_models.GetFileStatResponse(
+        output=filesystem_models.FileStat(
+            mode=st.st_mode, ino=st.st_ino, dev=st.st_dev, nlink=st.st_nlink,
+            uid=st.st_uid, gid=st.st_gid, size=st.st_size,
+            atime=int(st.st_atime), ctime=int(st.st_ctime), mtime=int(st.st_mtime),
+        )
+    )
+
+
+def _local_download(path: str) -> filesystem_models.GetFileDownloadResponse:
+    # The file is already on the manager host; no transfer needed. Return its path.
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail=f"File not found: {path}")
+    return filesystem_models.GetFileDownloadResponse(output=path)
+
+
+def _local_rm(path: str) -> filesystem_models.RemoveResponse:
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"File or directory not found: {path}") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"rm failed: {exc}") from exc
+    return filesystem_models.RemoveResponse(output=f"Removed {path}")
+# ---------------------------------------------------------------------------
 
 
 def _get_local_endpoint_id(
@@ -395,6 +524,8 @@ async def ls(
     dereference: bool,
     transfer_token: str | None = None,
 ) -> filesystem_models.GetDirectoryLsResponse:
+    if _LOCAL_FS:
+        return filesystem_models.GetDirectoryLsResponse(output=_local_ls(path, show_hidden, recursive))
     tc, active_endpoint_id = _get_active_globus_transfer_client(
         resource, path, transfer_token
     )
@@ -548,6 +679,9 @@ async def stat(
     dereference: bool,
     transfer_token: str | None,
 ) -> filesystem_models.GetFileStatResponse:
+    if _LOCAL_FS:
+        return _local_stat(path, dereference)
+
     tc, active_endpoint_id = _get_active_globus_transfer_client(
         resource, path, transfer_token
     )
@@ -633,6 +767,9 @@ async def rm(
     path: str,
     transfer_token: str | None = None,
 ) -> filesystem_models.RemoveResponse:
+    if _LOCAL_FS:
+        return _local_rm(path)
+
     tc, active_endpoint_id = _get_active_globus_transfer_client(
         resource, path, transfer_token
     )
@@ -672,6 +809,9 @@ async def mkdir(
         raise HTTPException(status_code=400, detail="Path is required")
 
     dir_path = request_model.path
+
+    if _LOCAL_FS:
+        return _local_mkdir(request_model)
 
     tc, active_endpoint_id = _get_active_globus_transfer_client(
         resource, dir_path, transfer_token
@@ -739,6 +879,9 @@ async def download(
     if not path:
         raise HTTPException(status_code=400, detail="Path is required")
 
+    if _LOCAL_FS:
+        return _local_download(path)
+
     tc, active_endpoint_id = _get_active_globus_transfer_client(
         resource, path, transfer_token
     )
@@ -792,6 +935,9 @@ async def upload(
 ) -> filesystem_models.PutFileUploadResponse:
     if not path:
         raise HTTPException(status_code=400, detail="Path is required")
+
+    if _LOCAL_FS:
+        return _local_upload(path, content)
 
     tc, active_endpoint_id = _get_active_globus_transfer_client(
         resource, path, transfer_token

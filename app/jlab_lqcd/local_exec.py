@@ -159,13 +159,21 @@ async def submit_job(
     out_path = job_spec.stdout_path or str(run_dir / "stdout.log")
     err_path = job_spec.stderr_path or str(run_dir / "stderr.log")
 
+    # Run in the requested directory only if it actually exists; otherwise fall
+    # back to this job's run dir. (The demo adapter defaults a missing directory
+    # to /home/<user.name>, which uses the display name and often doesn't exist;
+    # a client may also omit it. Don't fail the launch over cwd.)
+    cwd = job_spec.directory if (job_spec.directory and os.path.isdir(job_spec.directory)) else str(run_dir)
+    if job_spec.directory and cwd != job_spec.directory:
+        logger.warning(f"local_exec: directory {job_spec.directory!r} not found; running in {cwd}")
+
     job = _LocalJob(job_id, job_spec, user, account)
     try:
         out_f = open(out_path, "w")
         err_f = open(err_path, "w")
         job.proc = await asyncio.create_subprocess_exec(
             "/bin/bash", str(script_path), stdout=out_f, stderr=err_f,
-            cwd=job_spec.directory or str(run_dir),
+            cwd=cwd,
         )
     except Exception as e:
         job.state = compute_models.JobState.FAILED

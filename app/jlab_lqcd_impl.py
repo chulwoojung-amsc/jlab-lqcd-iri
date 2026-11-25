@@ -294,7 +294,26 @@ class JlabLQCDImpl(
         # )
 
         # self.resources = [jlab_lqcd_cluster, cache, workdisk, volatile, home]
-        self.resources = [jlab_lqcd_cluster, cache, workdisk, volatile, nersc_home]
+        # In local-backend mode the JLab/NERSC storage resources (Globus-backed)
+        # are meaningless; expose a single local-filesystem storage resource so
+        # clients (and AmSCjobManager discovery) see a filesystem they can use.
+        local_backend = os.environ.get("IRI_COMPUTE_BACKEND", "").strip().lower() == "local"
+        if local_backend:
+            local_storage = status_models.Resource(
+                id=demo_uuid("resource", "local-filesystem"),
+                site_id=site1.id,
+                group="jlab-lqcd",
+                name="local",
+                description="Local filesystem on the manager host (IRI_COMPUTE_BACKEND=local)",
+                capability_ids=[self.capabilities["workdisk"].id],
+                current_status=status_models.Status.up,
+                last_modified=day_ago,
+                resource_type=status_models.ResourceType.storage,
+                supported_endpoints=[status_models.Endpoint.filesystem],
+            )
+            self.resources = [jlab_lqcd_cluster, local_storage]
+        else:
+            self.resources = [jlab_lqcd_cluster, cache, workdisk, volatile, nersc_home]
 
         _rw = storage_models.AccessPermissions(read=True, write=True, execute=True)
         _ro = storage_models.AccessPermissions(read=True, write=False, execute=True)
