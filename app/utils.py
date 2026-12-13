@@ -1,4 +1,4 @@
-"""Utility helper functions for the IRI Facility API JLab LQCD implementation."""
+"""Utility helper functions for the IRI Facility API BNL LQCD implementation."""
 
 import pwd
 import os
@@ -11,7 +11,7 @@ logger = get_stream_logger(__name__, LOG_LEVEL)
 
 def demo_uuid(kind: str, name: str) -> str:
     """Generate a deterministic UUID based on the kind and name."""
-    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"jlab-lqcd:demo:{kind}:{name}"))
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"bnl-lqcd:demo:{kind}:{name}"))
 
 
 # Get process owner

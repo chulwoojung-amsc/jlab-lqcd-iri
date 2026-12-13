@@ -759,7 +759,7 @@ async def get_download(
 async def post_upload(
     resource_id: str,
     request: Request,
-    path: Annotated[str, Query(description="Destination path on JLab storage (e.g. /qcd/volatile/users/<username>/<file>)")],
+    path: Annotated[str, Query(description="Destination path on BNL storage (e.g. /qcd/volatile/users/<username>/<file>)")],
     source_path: Annotated[str, Query(description="Local source file path on your Globus endpoint (e.g. /home/<username>/path/to/file)")],
     user: User = Depends(router.current_user),
     transfer_token: str | None = Depends(get_transfer_token),
